@@ -360,8 +360,9 @@ def createGradingStockEntry():
 		farm = bunch_qr_doc.farm
 		stock_entry_type = data.get("stock_entry_type")
 		graded_by = data.get("graded_by")
-		# The stem length is assigned at grading (the app's Stem length pick); without one ("As on the bunch tag",
-		# or an older app build) the bunch keeps the length its tag was printed with.
+		# The stem length is assigned at grading (the app's Stem length pick). Without one ("As on the bunch tag",
+		# or an older app build) an older bunch keeps the length its tag was printed with; a bunch printed without
+		# one has to be given it.
 		picked_length = (data.get("stem_length") or "").strip()
 		if picked_length and not frappe.db.exists("Stem Length", picked_length):
 			msg = _("Stem length {0} does not exist.").format(picked_length)
@@ -370,6 +371,13 @@ def createGradingStockEntry():
 			frappe.response["message"] = msg
 			return
 		stem_length = picked_length or bunch_qr_doc.stem_length
+		if not stem_length:
+			# a bunch tag carries no stem length now: it is assigned here, at grading
+			msg = _("Pick the stem length to grade {0}.").format(data.get("bunch_id"))
+			frappe.response["http_status_code"] = 400
+			frappe.response["error"] = msg
+			frappe.response["message"] = msg
+			return
 		bunch_id = data.get("bunch_id")
 		variety = bunch_qr_doc.item_code
 		qty = data.get("qty")
