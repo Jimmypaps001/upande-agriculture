@@ -360,13 +360,16 @@ def createGradingStockEntry():
 		farm = bunch_qr_doc.farm
 		stock_entry_type = data.get("stock_entry_type")
 		graded_by = data.get("graded_by")
-		# The mobile app now sends an explicit stem_length, picked from a
-		# dropdown at grading time rather than trusting whatever was baked
-		# into the Bunch QR Code record when the bunch tag was printed --
-		# that field doesn't reliably reflect what's actually in the bucket.
-		# bunch_qr_doc.stem_length is only a fallback for older app builds
-		# that don't send it yet.
-		stem_length = data.get("stem_length") or bunch_qr_doc.stem_length
+		# The stem length is assigned at grading (the app's Stem length pick); without one ("As on the bunch tag",
+		# or an older app build) the bunch keeps the length its tag was printed with.
+		picked_length = (data.get("stem_length") or "").strip()
+		if picked_length and not frappe.db.exists("Stem Length", picked_length):
+			msg = _("Stem length {0} does not exist.").format(picked_length)
+			frappe.response["http_status_code"] = 400
+			frappe.response["error"] = msg
+			frappe.response["message"] = msg
+			return
+		stem_length = picked_length or bunch_qr_doc.stem_length
 		bunch_id = data.get("bunch_id")
 		variety = bunch_qr_doc.item_code
 		qty = data.get("qty")
@@ -578,6 +581,16 @@ def createGradingStockEntry():
 							se.name,
 							"custom_harvest_entry",
 							harvest_doc.name,
+							update_modified=False,
+						)
+
+					# the length assigned at grading is the bunch's from now on
+					if picked_length and picked_length != bunch_qr_doc.stem_length:
+						frappe.db.set_value(
+							"Bunch QR Code",
+							bunch_qr_doc.name,
+							"stem_length",
+							picked_length,
 							update_modified=False,
 						)
 
