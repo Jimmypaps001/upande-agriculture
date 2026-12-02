@@ -2796,6 +2796,19 @@ def check_sea_freight_harvest(so_item, greenhouse, stems, stem_length=None, repl
 	return spec
 
 
+def sea_freight_not_rejected_sql(alias="se"):
+	"""SQL leaving out a sea freight harvest whose bucket the farm's QC rejected (upande_packhouse Sea Freight QC):
+	its stems no longer count for the order, so they can be cut again. Fixed SQL, safe to splice."""
+	if not frappe.db.table_exists("Sea Freight QC") or not frappe.db.has_column(
+		"Stock Entry", "custom_receiving_entry"
+	):
+		return ""
+	return (
+		" AND NOT EXISTS (SELECT 1 FROM `tabSea Freight QC` _q WHERE _q.receiving_entry = {0}.custom_receiving_entry"
+		" AND _q.decision = 'Rejected')"
+	).format(alias)
+
+
 def sea_freight_harvested(so_items):
 	"""Stems harvested so far per Sales Order Item, from submitted Harvesting entries tagged to it."""
 	if not so_items or not frappe.db.has_column("Stock Entry", "custom_sea_freight_item"):
@@ -2806,7 +2819,9 @@ def sea_freight_harvested(so_items):
 		FROM `tabStock Entry` se
 		JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
 		WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting'
-		  AND se.custom_sea_freight_item IN %(items)s
+		  AND se.custom_sea_freight_item IN %(items)s"""
+		+ sea_freight_not_rejected_sql("se")
+		+ """
 		GROUP BY se.custom_sea_freight_item
 		""",
 		{"items": tuple(so_items)},
@@ -2852,7 +2867,9 @@ def sea_freight_plans(so_items):
 		for r in frappe.db.sql(
 			"""SELECT se.custom_sea_freight_item AS so_item, se.custom_greenhouse AS greenhouse, SUM(sed.qty) AS stems
 			FROM `tabStock Entry` se JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
-			WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting' AND se.custom_sea_freight_item IN %(i)s
+			WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting' AND se.custom_sea_freight_item IN %(i)s"""
+			+ sea_freight_not_rejected_sql("se")
+			+ """
 			GROUP BY se.custom_sea_freight_item, se.custom_greenhouse""",
 			{"i": tuple(so_items)},
 			as_dict=True,
