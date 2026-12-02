@@ -67,7 +67,11 @@ def resolve_item_group_stem_limit(item_code):
 	return max_limit, matched_group
 
 
-def validate_bucket_stem_limit(item_code, bucket_id, new_stems, exclude_stock_entry=None):
+#: A sea freight bucket is harvested as standards, whatever the crop: graded at the packhouse, not in the field.
+SEA_FREIGHT_HARVEST_GROUP = "Standard Roses"
+
+
+def validate_bucket_stem_limit(item_code, bucket_id, new_stems, exclude_stock_entry=None, as_group=None):
 	"""Returns an error message string if adding `new_stems` of `item_code`
 	to `bucket_id` would exceed the configured per-bucket cap (Production
 	Settings' Harvest Item Group Config), or None if it's fine.
@@ -91,7 +95,15 @@ def validate_bucket_stem_limit(item_code, bucket_id, new_stems, exclude_stock_en
 	"""
 	if not (item_code and bucket_id):
 		return None
-	max_limit, matched_group = resolve_item_group_stem_limit(item_code)
+	if as_group:
+		max_limit = frappe.db.get_value(
+			"Harvest Item Group Config",
+			{"parent": "Production Settings", "parenttype": "Production Settings", "item_group": as_group},
+			"max_stems_per_bucket",
+		)
+		matched_group = as_group
+	else:
+		max_limit, matched_group = resolve_item_group_stem_limit(item_code)
 	if not max_limit:
 		return None
 
@@ -779,7 +791,12 @@ def createHarvestStockEntry():
 		# shared with the Spray Roses cap in createGradingStockEntry, and
 		# with corrections in amendHarvestEntry, so a limit configured once
 		# applies consistently everywhere stems can land in a bucket.
-		limit_error = validate_bucket_stem_limit(item_code, bucket_id, quantity)
+		limit_error = validate_bucket_stem_limit(
+			item_code,
+			bucket_id,
+			quantity,
+			as_group=SEA_FREIGHT_HARVEST_GROUP if (sea_freight_order or sea_freight_item) else None,
+		)
 		if limit_error:
 			frappe.log_error("Bucket Rate Error", data)
 			frappe.throw(_(limit_error))
@@ -808,6 +825,9 @@ def createHarvestStockEntry():
 		if cut_stage and frappe.db.exists("Cut Stage", cut_stage):
 			stock_entry.custom_cut_stage = cut_stage
 		needs_head_size, head_size_default = head_size_rule(item_code, greenhouse)
+		if not head_size and (sea_freight_order or sea_freight_item):
+			# a sea freight harvest takes what its order line asks for first
+			head_size = sea_freight_head_size(sea_freight_order, sea_freight_item, item_code)
 		head_size = head_size or head_size_default
 		if not head_size and needs_head_size:
 			frappe.throw(_(f"Head size is required for {item_code}."))
@@ -826,6 +846,19 @@ def createHarvestStockEntry():
 						"{0} has no running crop cycle in {1}. Harvest it from a greenhouse growing it."
 					).format(item_code, greenhouse)
 				)
+			# only where the line is planned, never past its plan, at the line's length; what the harvester
+			# left empty comes from the line
+			spec = check_sea_freight_harvest(line.name, greenhouse, quantity, stem_length)
+			if not stem_length and spec.get("stem_length"):
+				stock_entry.custom_stem_length = spec["stem_length"]
+			if not cut_stage and spec.get("cut_stage") and frappe.db.exists("Cut Stage", spec["cut_stage"]):
+				stock_entry.custom_cut_stage = spec["cut_stage"]
+			if (
+				not data.get("head_size")
+				and spec.get("head_size")
+				and frappe.db.exists("Head Size", spec["head_size"])
+			):
+				stock_entry.custom_head_size = spec["head_size"]
 			stock_entry.custom_sea_freight_order = line.parent
 			stock_entry.custom_sea_freight_item = line.name
 
@@ -1338,6 +1371,20 @@ def amendHarvestEntry():
 		}
 		return
 
+	# a sea freight harvest stays within its line's plan and length (the entry corrected no longer counts)
+	if original.get("custom_sea_freight_item"):
+		try:
+			check_sea_freight_harvest(
+				original.custom_sea_freight_item,
+				original.custom_greenhouse,
+				final_qty,
+				final_stem_length,
+				replacing=original.name,
+			)
+		except frappe.ValidationError as e:
+			frappe.response["data"] = {"error": frappe.utils.strip_html(str(e))}
+			return
+
 	if final_variety != current_variety:
 		not_planted_error = validate_variety_planted_in_greenhouse(final_variety, original.custom_greenhouse)
 		if not_planted_error:
@@ -1353,7 +1400,11 @@ def amendHarvestEntry():
 		# so it isn't double-counted against the cap it's being checked
 		# against.
 		limit_error = validate_bucket_stem_limit(
-			final_variety, bucket_id, final_qty, exclude_stock_entry=original.name
+			final_variety,
+			bucket_id,
+			final_qty,
+			exclude_stock_entry=original.name,
+			as_group=SEA_FREIGHT_HARVEST_GROUP if original.get("custom_sea_freight_item") else None,
 		)
 		if limit_error:
 			frappe.response["data"] = {"error": limit_error}
@@ -2711,6 +2762,73 @@ def sea_freight_line_specs(lines):
 	return out
 
 
+def check_sea_freight_harvest(so_item, greenhouse, stems, stem_length=None, replacing=None):
+	"""A sea freight harvest is cut where Allocation Planning planned its line, never more than planned there,
+	at the line's stem length. `replacing`: the Harvesting entry a correction replaces (its stems no longer
+	count). Returns the line's spec {spec, stem_length, cut_stage, head_size} for the harvest to take."""
+	line = frappe.db.get_value(
+		"Sales Order Item",
+		so_item,
+		["name", "parent", "item_code", "custom_length", "custom_cut_stage", "custom_line"],
+		as_dict=True,
+	)
+	if not line:
+		frappe.throw(_("{0} is not an order line.").format(so_item))
+	# one harvest of the line at a time: two buckets scanned together cannot both take the last stems
+	if frappe.db.table_exists("Sea Freight Greenhouse Plan"):
+		frappe.db.sql(
+			"SELECT name FROM `tabSea Freight Greenhouse Plan` WHERE sales_order_item = %s FOR UPDATE",
+			so_item,
+		)
+	rows = sea_freight_plans([so_item]).get(so_item) or []
+	row = next((r for r in rows if r["greenhouse"] == greenhouse), None)
+	if not row:
+		frappe.throw(
+			_("{0} is not planned in {1} for this order. Harvest it from {2}.").format(
+				line.item_code,
+				greenhouse,
+				", ".join(r["greenhouse"] for r in rows) or _("its planned greenhouses"),
+			)
+		)
+	done = row["harvested"]
+	if replacing:
+		done -= frappe.utils.flt(
+			frappe.db.sql(
+				"""SELECT SUM(sed.qty) FROM `tabStock Entry Detail` sed JOIN `tabStock Entry` se ON se.name = sed.parent
+				WHERE se.name = %s AND se.docstatus = 1 AND se.custom_greenhouse = %s""",
+				(replacing, greenhouse),
+			)[0][0]
+		)
+	left = max(0, row["stems"] - done)
+	if frappe.utils.flt(stems) > left:
+		frappe.throw(
+			_(
+				"{0} in {1}: {2} stems are planned for this order, {3} are harvested, so only {4} are left to cut."
+			).format(line.item_code, greenhouse, row["stems"], int(done), int(left))
+		)
+	spec = sea_freight_line_specs([line]).get(line.name) or {}
+	if spec.get("stem_length") and stem_length and stem_length != spec["stem_length"]:
+		frappe.throw(
+			_("This order line is {0}: harvest {1} at {0}, not {2}.").format(
+				spec["stem_length"], line.item_code, stem_length
+			)
+		)
+	return spec
+
+
+def sea_freight_not_rejected_sql(alias="se"):
+	"""SQL leaving out a sea freight harvest whose bucket the farm's QC rejected (upande_packhouse Sea Freight QC):
+	its stems no longer count for the order, so they can be cut again. Fixed SQL, safe to splice."""
+	if not frappe.db.table_exists("Sea Freight QC") or not frappe.db.has_column(
+		"Stock Entry", "custom_receiving_entry"
+	):
+		return ""
+	return (
+		" AND NOT EXISTS (SELECT 1 FROM `tabSea Freight QC` _q WHERE _q.receiving_entry = {0}.custom_receiving_entry"
+		" AND _q.decision = 'Rejected')"
+	).format(alias)
+
+
 def sea_freight_harvested(so_items):
 	"""Stems harvested so far per Sales Order Item, from submitted Harvesting entries tagged to it."""
 	if not so_items or not frappe.db.has_column("Stock Entry", "custom_sea_freight_item"):
@@ -2721,13 +2839,30 @@ def sea_freight_harvested(so_items):
 		FROM `tabStock Entry` se
 		JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
 		WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting'
-		  AND se.custom_sea_freight_item IN %(items)s
+		  AND se.custom_sea_freight_item IN %(items)s"""
+		+ sea_freight_not_rejected_sql("se")
+		+ """
 		GROUP BY se.custom_sea_freight_item
 		""",
 		{"items": tuple(so_items)},
 		as_dict=True,
 	)
 	return {r.so_item: int(r.stems or 0) for r in rows}
+
+
+def sea_freight_head_size(sales_order, so_item, item_code):
+	"""The head size a sea freight line asks for (its Specification's, for this variety), else ''."""
+	cond = {"parent": sales_order, "name": so_item} if sales_order and so_item else {"name": so_item or None}
+	line = frappe.db.get_value(
+		"Sales Order Item",
+		cond,
+		["name", "parent", "item_code", "custom_length", "custom_cut_stage", "custom_line"],
+		as_dict=True,
+	)
+	if not line or (item_code and line.item_code != item_code):
+		return ""
+	head = (sea_freight_line_specs([line]).get(line.name) or {}).get("head_size") or ""
+	return head if head and frappe.db.exists("Head Size", head) else ""
 
 
 def sea_freight_plans(so_items):
@@ -2752,7 +2887,9 @@ def sea_freight_plans(so_items):
 		for r in frappe.db.sql(
 			"""SELECT se.custom_sea_freight_item AS so_item, se.custom_greenhouse AS greenhouse, SUM(sed.qty) AS stems
 			FROM `tabStock Entry` se JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
-			WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting' AND se.custom_sea_freight_item IN %(i)s
+			WHERE se.docstatus = 1 AND se.stock_entry_type = 'Harvesting' AND se.custom_sea_freight_item IN %(i)s"""
+			+ sea_freight_not_rejected_sql("se")
+			+ """
 			GROUP BY se.custom_sea_freight_item, se.custom_greenhouse""",
 			{"i": tuple(so_items)},
 			as_dict=True,
