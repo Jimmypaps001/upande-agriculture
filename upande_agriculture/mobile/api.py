@@ -737,6 +737,24 @@ def variety_needs_head_size(item_code, greenhouse=None, rules=None):
 	return head_size_rule(item_code, greenhouse, rules)[0]
 
 
+def unreceived_harvest(bucket_id):
+	"""The bucket's last harvest when nothing has happened to the bucket since (not received, graded,
+	transferred, issued...): {item_code, qty, posting_date, greenhouse}, else None."""
+	last = frappe.db.sql(
+		"""SELECT name, stock_entry_type, posting_date, custom_greenhouse AS greenhouse
+		FROM `tabStock Entry` WHERE custom_bucket_id = %s AND docstatus = 1
+		ORDER BY creation DESC LIMIT 1""",
+		bucket_id,
+		as_dict=True,
+	)
+	if not last or last[0].stock_entry_type != "Harvesting":
+		return None
+	line = frappe.db.get_value(
+		"Stock Entry Detail", {"parent": last[0].name}, ["item_code", "qty"], as_dict=True, order_by="idx asc"
+	)
+	return frappe._dict(last[0], **(line or {}))
+
+
 @frappe.whitelist()
 def createHarvestStockEntry():
 	try:
@@ -899,6 +917,22 @@ def createHarvestStockEntry():
 			frappe.throw(
 				f"Bucket {bucket_id} is already in use. Please receive it first before harvesting again."
 			)
+
+		# Block harvesting into a bucket whose last harvest was never received, whatever its status says: the
+		# nightly release_stale_buckets frees an "In Use" bucket from an earlier day, and harvesting it again
+		# then puts a second harvest on top of one that is still in it (or lost), so receiving and shelving
+		# later read the wrong harvest.
+		open_harvest = unreceived_harvest(bucket_id)
+		if open_harvest:
+			msg = (
+				f"Bucket {bucket_id} still has {open_harvest.item_code} ({int(open_harvest.qty or 0)} stems) "
+				f"harvested on {frappe.utils.formatdate(open_harvest.posting_date)}"
+				f"{' in ' + open_harvest.greenhouse if open_harvest.greenhouse else ''} that was never received. "
+				"Receive it first (Late Receipt) before harvesting into it again."
+			)
+			frappe.response["http_status_code"] = 400
+			frappe.response["error"] = msg
+			frappe.throw(msg)
 
 		# ======================================
 		# COMMENTED OUT: AUTO-RECEIVING LOGIC
