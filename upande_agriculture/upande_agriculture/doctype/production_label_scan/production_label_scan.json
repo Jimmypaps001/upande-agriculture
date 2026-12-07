@@ -1,7 +1,7 @@
 {
  "actions": [],
  "creation": "2026-12-07 14:00:00",
- "modified": "2026-12-07 14:00:00",
+ "modified": "2026-12-07 15:00:00",
  "doctype": "DocType",
  "engine": "InnoDB",
  "istable": 1,
@@ -13,6 +13,7 @@
   "scan_date",
   "stage",
   "scanned_by",
+  "photo",
   "client_uuid"
  ],
  "fields": [
@@ -36,6 +37,12 @@
    "label": "Scanned By",
    "options": "User",
    "in_list_view": 1
+  },
+  {
+   "fieldname": "photo",
+   "fieldtype": "Attach Image",
+   "label": "Photo",
+   "read_only": 1
   },
   {
    "fieldname": "client_uuid",
