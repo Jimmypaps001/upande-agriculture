@@ -123,7 +123,84 @@ def get_plot_plan(farm=None):
 	plots.sort(key=lambda p: (not p["mine"], not p["due"], p["greenhouse_name"] or "", p["section"], p["route_no"]))
 	if created:
 		frappe.db.commit()  # plots made by ensure_plots
-	return {"count_interval_days": COUNT_INTERVAL_DAYS, "plots": plots}
+	return {"count_interval_days": COUNT_INTERVAL_DAYS, "plots": plots, **_free_plan(farm, today)}
+
+
+def _free_plan(farm, today):
+	"""For counting any bed the counter stands at: every greenhouse x variety with its
+	stages and last round, the greenhouse's bed count, which variety each bed was last
+	counted as, and the user's own greenhouses (recent harvests and counts) first."""
+	mine = my_greenhouses()
+	rank = {g: i for i, g in enumerate(mine)}
+	units, houses = [], {}
+	for row in data.sections(farm=farm or None):
+		if not row.variety:
+			continue
+		last = frappe.db.sql("""SELECT MAX(sampling_date) d, COUNT(*) n FROM `tabBed Sample`
+			WHERE greenhouse = %s AND section = %s AND sampling_date >= %s""",
+			(row.greenhouse, row.section, add_days(today, -COUNT_INTERVAL_DAYS + 1)), as_dict=True)[0]
+		today_beds = frappe.db.sql_list("""SELECT DISTINCT bed_number FROM `tabBed Sample`
+			WHERE greenhouse = %s AND section = %s AND sampling_date = %s AND bed_number IS NOT NULL""",
+			(row.greenhouse, row.section, today))
+		units.append({"greenhouse": row.greenhouse, "greenhouse_name": row.warehouse_name, "section": row.section,
+			"variety": row.variety, "from_bed": row.from_bed, "to_bed": row.to_bed,
+			"stages": [{"stage_name": n, "days_to_harvest": round(v[0])} for n, v in data.stages(row.variety, row.greenhouse).items()],
+			"counted_this_round": int(last.n or 0), "last_counted": str(last.d) if last.d else None,
+			"beds_today": sorted(int(b) for b in today_beds)})
+		houses.setdefault(row.greenhouse, {"greenhouse": row.greenhouse, "greenhouse_name": row.warehouse_name,
+			"beds": None, "varieties": [], "bed_varieties": {}, "mine": row.greenhouse in rank})["varieties"].append(row.variety)
+	if houses:
+		if frappe.get_meta("Warehouse").has_field("custom_number_of_beds"):
+			for name, beds in frappe.db.sql("SELECT name, custom_number_of_beds FROM `tabWarehouse` WHERE name IN %s",
+					(tuple(houses),)):
+				houses[name]["beds"] = int(beds or 0) or None
+		for r in frappe.db.sql("""SELECT greenhouse, bed, section FROM `tabSample Plot`
+				WHERE greenhouse IN %s AND bed IS NOT NULL ORDER BY modified""", (tuple(houses),), as_dict=True):
+			houses[r.greenhouse]["bed_varieties"][str(r.bed)] = r.section  # the latest count of a bed wins
+	greenhouses = sorted(houses.values(), key=lambda h: (rank.get(h["greenhouse"], len(rank)), h["greenhouse_name"] or ""))
+	return {"units": units, "greenhouses": greenhouses, "my_greenhouses": mine}
+
+
+@frappe.whitelist()
+def my_greenhouses(days=14):
+	"""Greenhouses the user harvested in or counted beds in over the last `days`, latest
+	first (a section warehouse counts as its greenhouse). The phone opens on these."""
+	since = add_days(nowdate(), -int(days or 14))
+	user = frappe.session.user
+	rows = frappe.db.sql("""
+		SELECT g, MAX(t) t FROM (
+			SELECT IF(w.warehouse_type = 'Greenhouse' OR IFNULL(w.parent_warehouse, '') = '', w.name, w.parent_warehouse) g,
+				se.creation t
+			FROM `tabStock Entry` se JOIN `tabWarehouse` w ON w.name = se.custom_greenhouse
+			WHERE se.owner = %(u)s AND se.stock_entry_type = 'Harvesting' AND se.docstatus = 1 AND se.posting_date >= %(s)s
+			UNION ALL
+			SELECT greenhouse g, creation t FROM `tabBed Sample` WHERE counted_by = %(u)s AND sampling_date >= %(s)s
+		) x WHERE g IS NOT NULL GROUP BY g ORDER BY t DESC""", {"u": user, "s": since}, as_dict=True)
+	return [r.g for r in rows]
+
+
+def _bed_plot(greenhouse, section, bed):
+	"""The Sample Plot record for one bed of a greenhouse x variety, made on its first count.
+	Beds the counter picks are kept off the old fixed-spot list (active = 0)."""
+	unit = next((r for r in data.sections(greenhouse=greenhouse) if r.section == section), None)
+	if not unit:
+		frappe.throw(f"{section} is not grown in {greenhouse}.")
+	bed = _whole(bed, "bed")
+	beds = frappe.get_meta("Warehouse").has_field("custom_number_of_beds") and \
+		frappe.db.get_value("Warehouse", greenhouse, "custom_number_of_beds")
+	if bed < 1:
+		frappe.throw(f"Bed {bed} is not a bed number.")
+	if beds and bed > int(beds):
+		frappe.throw(f"Bed {bed} is not in this greenhouse: it has {beds} beds.")
+	name = frappe.db.get_value("Sample Plot", {"greenhouse": greenhouse, "section": section, "bed": bed},
+		order_by="active desc, creation asc")
+	if name:
+		return frappe.get_doc("Sample Plot", name)
+	n = frappe.db.sql("SELECT IFNULL(MAX(plot_no), 0) FROM `tabSample Plot` WHERE greenhouse = %s AND section = %s",
+		(greenhouse, section))[0][0]
+	return frappe.get_doc({"doctype": "Sample Plot", "greenhouse": greenhouse, "section": section, "variety": unit.variety,
+		"plot_no": int(n) + 1, "bed": bed, "plants": SPOT_PLANTS, "set_up": 1, "started_on": nowdate(), "active": 0,
+		}).insert(ignore_permissions=True)
 
 
 def quality_flags(counts, prev, order, duration_seconds=None, missing_plants=0):
@@ -161,8 +238,8 @@ def _flag_list(text):
 
 
 @frappe.whitelist(methods=["POST"])
-def submit_plot_count(client_uuid, sample_plot, counts, plants_counted=None, notes=None, captured_at=None, photos=None,
-		plant_counts=None, blind_shoots=0, missing_plants=0, duration_seconds=None):
+def submit_plot_count(client_uuid, counts, sample_plot=None, plants_counted=None, notes=None, captured_at=None, photos=None,
+		plant_counts=None, blind_shoots=0, missing_plants=0, duration_seconds=None, greenhouse=None, variety=None, bed=None):
 	"""One spot count. Replaying the same client_uuid (offline queue after a
 	lost response) returns the first record instead of a duplicate. Returns the
 	quality flags worked out against the spot's previous count."""
@@ -188,7 +265,12 @@ def submit_plot_count(client_uuid, sample_plot, counts, plants_counted=None, not
 	blind_shoots = _whole(blind_shoots, "blind_shoots")
 	missing_plants = _whole(missing_plants, "missing_plants")
 	duration_seconds = None if duration_seconds in (None, "") else _whole(duration_seconds, "duration_seconds")
-	plot = frappe.get_doc("Sample Plot", sample_plot)
+	if sample_plot:
+		plot = frappe.get_doc("Sample Plot", sample_plot)
+	elif greenhouse and variety and bed not in (None, ""):  # the counter picked the bed
+		plot = _bed_plot(greenhouse, variety, bed)
+	else:
+		frappe.throw("Say which bed: sample_plot, or greenhouse + variety + bed.")
 	if plants_counted in (None, ""):
 		plants_counted = max(0, (plot.plants or SPOT_PLANTS) - missing_plants)
 	params = data.stages(plot.variety, plot.greenhouse)

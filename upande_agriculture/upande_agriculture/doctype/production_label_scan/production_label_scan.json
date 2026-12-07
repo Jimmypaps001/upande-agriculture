@@ -1,0 +1,50 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 14:00:00",
+ "modified": "2026-12-07 14:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "istable": 1,
+ "module": "Upande Agriculture",
+ "name": "Production Label Scan",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "field_order": [
+  "scan_date",
+  "stage",
+  "scanned_by",
+  "client_uuid"
+ ],
+ "fields": [
+  {
+   "fieldname": "scan_date",
+   "fieldtype": "Date",
+   "label": "Date",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "stage",
+   "fieldtype": "Data",
+   "label": "Stage",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "scanned_by",
+   "fieldtype": "Link",
+   "label": "Scanned By",
+   "options": "User",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "client_uuid",
+   "fieldtype": "Data",
+   "label": "Client UUID",
+   "hidden": 1
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

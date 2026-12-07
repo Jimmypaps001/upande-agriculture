@@ -41,7 +41,8 @@
   "section_grade_mix",
   "grade_mix",
   "section_growth_stages",
-  "growth_stages"
+  "growth_stages",
+  "colour_break_levels"
  ],
  "fields": [
   {
@@ -244,9 +245,16 @@
    "fieldtype": "Table",
    "label": "Growth Stages",
    "options": "Crop Protocol Growth Stage"
+  },
+  {
+   "fieldname": "colour_break_levels",
+   "fieldtype": "Int",
+   "label": "Colour Break Levels",
+   "default": "0",
+   "description": "How many colour-break levels this variety is tracked in when stems are tagged (0 = one colour-break stage, up to 4). Set on the phone's Calibration screen."
   }
  ],
- "modified": "2026-07-26 00:00:00",
+ "modified": "2026-12-07 14:00:00",
  "modified_by": "Administrator",
  "permissions": [
   {
