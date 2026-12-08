@@ -186,12 +186,10 @@ def _bed_plot(greenhouse, section, bed):
 	if not unit:
 		frappe.throw(f"{section} is not grown in {greenhouse}.")
 	bed = _whole(bed, "bed")
-	beds = frappe.get_meta("Warehouse").has_field("custom_number_of_beds") and \
-		frappe.db.get_value("Warehouse", greenhouse, "custom_number_of_beds")
-	if bed < 1:
+	# Not checked against the greenhouse's bed count: that comes from the harvester rows and
+	# can be wrong (B1 GH7 AB listed 1 bed per harvester = "16 beds"); the counter stands at the bed.
+	if not 1 <= bed <= 2000:
 		frappe.throw(f"Bed {bed} is not a bed number.")
-	if beds and bed > int(beds):
-		frappe.throw(f"Bed {bed} is not in this greenhouse: it has {beds} beds.")
 	name = frappe.db.get_value("Sample Plot", {"greenhouse": greenhouse, "section": section, "bed": bed},
 		order_by="active desc, creation asc")
 	if name:
