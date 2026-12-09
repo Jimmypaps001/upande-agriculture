@@ -1,0 +1,57 @@
+{
+ "actions": [],
+ "creation": "2026-12-09 23:07:21",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "field_order": [
+  "week_number",
+  "forecast_date",
+  "stems",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "week_number",
+   "fieldtype": "Int",
+   "label": "ISO Week",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "forecast_date",
+   "fieldtype": "Date",
+   "label": "Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "stems",
+   "fieldtype": "Int",
+   "label": "Stems",
+   "in_list_view": 1,
+   "columns": 2,
+   "allow_on_submit": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note",
+   "allow_on_submit": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-09 23:07:21",
+ "modified_by": "Administrator",
+ "module": "Upande Agriculture",
+ "name": "Production Forecast Day",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "forecast_date",
+ "sort_order": "ASC",
+ "states": []
+}
