@@ -4618,7 +4618,7 @@ def getForecastDays():
 	name = frappe.form_dict.get("projection_name")
 	week_no = frappe.utils.cint(frappe.form_dict.get("week_no"))
 	if not name or not week_no:
-		frappe.throw("Missing required fields: projection_name, week_no")
+		frappe.throw(_("Missing required fields: projection_name, week_no"))
 	doc = frappe.get_doc("Production Forecast", name)
 	row = _forecast_week_row(doc, week_no)
 	week_total = frappe.utils.cint(row.revised_forecast_stems or row.budget_stems) if row else 0
@@ -4668,7 +4668,7 @@ def saveForecastDays():
 	if isinstance(days, str):
 		days = frappe.parse_json(days)
 	if not name or not week_no or not days:
-		frappe.throw("Missing required fields: projection_name, week_no, days")
+		frappe.throw(_("Missing required fields: projection_name, week_no, days"))
 	doc = frappe.get_doc("Production Forecast", name)
 	if not forecast_week_editable(doc.forecast_year, week_no):
 		return {
@@ -4696,7 +4696,6 @@ def saveForecastDays():
 	if row:
 		row.revised_forecast_stems = total
 	doc.save(ignore_permissions=True)
-	frappe.db.commit()
 	return {
 		"status": "success",
 		"message": "Week " + str(week_no) + " saved: " + str(total) + " stems",
