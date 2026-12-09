@@ -4567,6 +4567,143 @@ def getWeekForecast():
 	}
 
 
+def _forecast_week_row(doc, week_no):
+	"""The forecast's all-grades row for the week (the one the app's revised column edits), or None."""
+	return next(
+		(w for w in doc.weeks if int(w.week_number or 0) == int(week_no) and (w.grade or "all") == "all"),
+		None,
+	)
+
+
+def _week_dates(year, week_no):
+	monday = datetime.date.fromisocalendar(int(year), int(week_no), 1)
+	return [monday + datetime.timedelta(days=i) for i in range(7)]
+
+
+def _weekday_shares(greenhouse, variety, before):
+	"""Each weekday's share (Mon..Sun) of what this greenhouse x variety harvested over the 4 weeks before `before`;
+	an even 1/7 when nothing was harvested then."""
+	rows = frappe.db.sql(
+		"""SELECT WEEKDAY(se.posting_date) AS wd, SUM(sed.qty) AS stems
+		FROM `tabStock Entry` se FORCE INDEX (stock_entry_type_docstatus_posting_date_index)
+		JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
+		WHERE se.stock_entry_type = 'Harvesting' AND se.docstatus = 1
+		  AND se.posting_date >= %(from)s AND se.posting_date < %(to)s
+		  AND (se.custom_greenhouse = %(gh)s OR sed.t_warehouse = %(gh)s) AND sed.item_code = %(v)s
+		GROUP BY WEEKDAY(se.posting_date)""",
+		{"gh": greenhouse, "v": variety, "from": before - datetime.timedelta(days=28), "to": before},
+		as_dict=True,
+	)
+	by_day = {int(r.wd): float(r.stems or 0) for r in rows}
+	total = sum(by_day.values())
+	if total <= 0:
+		return [1 / 7.0] * 7, "even"
+	return [by_day.get(i, 0.0) / total for i in range(7)], "last 4 weeks"
+
+
+def _split(total, shares):
+	"""Whole stems per day adding up to `total` exactly (the remainder on the days with the largest fractions)."""
+	raw = [total * s for s in shares]
+	out = [int(x) for x in raw]
+	for i in sorted(range(7), key=lambda i: raw[i] - out[i], reverse=True)[: max(0, int(total) - sum(out))]:
+		out[i] += 1
+	return out
+
+
+@frappe.whitelist()
+def getForecastDays():
+	"""A forecast week broken down per day (Mon..Sun): the days saved for it, else its revised total (or budget)
+	split by the greenhouse's harvest pattern of the last 4 weeks. Payload: projection_name (the Production
+	Forecast), week_no, and optionally week_total -- the total typed in the app and not saved yet, split instead."""
+	name = frappe.form_dict.get("projection_name")
+	week_no = frappe.utils.cint(frappe.form_dict.get("week_no"))
+	if not name or not week_no:
+		frappe.throw("Missing required fields: projection_name, week_no")
+	doc = frappe.get_doc("Production Forecast", name)
+	row = _forecast_week_row(doc, week_no)
+	week_total = frappe.utils.cint(row.revised_forecast_stems or row.budget_stems) if row else 0
+	if frappe.form_dict.get("week_total") not in (None, ""):
+		week_total = max(0, frappe.utils.cint(frappe.form_dict.get("week_total")))
+	dates = _week_dates(doc.forecast_year, week_no)
+	saved = {
+		frappe.utils.getdate(d.forecast_date): d
+		for d in (doc.get("days") or [])
+		if int(d.week_number or 0) == week_no
+	}
+	if saved:
+		stems, source = [frappe.utils.cint(saved[d].stems) if d in saved else 0 for d in dates], "saved"
+	else:
+		# the pattern of the 4 weeks before it, or the last 4 finished weeks for a week still ahead
+		today = frappe.utils.getdate(frappe.utils.nowdate())
+		this_monday = today - datetime.timedelta(days=today.weekday())
+		shares, source = _weekday_shares(doc.greenhouse, doc.variety, min(dates[0], this_monday))
+		stems = _split(week_total, shares)
+	return {
+		"status": "success",
+		"projection_name": name,
+		"week_no": week_no,
+		"week_total": week_total,
+		"source": source,
+		"editable": forecast_week_editable(doc.forecast_year, week_no),
+		"days": [
+			{
+				"date": str(d),
+				"weekday": d.strftime("%a"),
+				"stems": stems[i],
+				"note": (saved[d].note or "") if d in saved else "",
+			}
+			for i, d in enumerate(dates)
+		],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def saveForecastDays():
+	"""Save a forecast week's days: replaces the week's day rows, and the week's revised total becomes their sum.
+	Payload: projection_name, week_no, days [{date, stems, note}]. Weeks inside the lock window are refused, as the
+	revised column is (forecast_week_editable)."""
+	name = frappe.form_dict.get("projection_name")
+	week_no = frappe.utils.cint(frappe.form_dict.get("week_no"))
+	days = frappe.form_dict.get("days")
+	if isinstance(days, str):
+		days = frappe.parse_json(days)
+	if not name or not week_no or not days:
+		frappe.throw("Missing required fields: projection_name, week_no, days")
+	doc = frappe.get_doc("Production Forecast", name)
+	if not forecast_week_editable(doc.forecast_year, week_no):
+		return {
+			"status": "error",
+			"message": "Week "
+			+ str(week_no)
+			+ " is locked: only weeks more than "
+			+ str(forecast_lock_weeks())
+			+ " weeks ahead can change.",
+		}
+	valid = set(_week_dates(doc.forecast_year, week_no))
+	doc.set("days", [d for d in (doc.get("days") or []) if int(d.week_number or 0) != week_no])
+	total = 0
+	for d in days:
+		day = frappe.utils.getdate(d.get("date"))
+		if day not in valid:
+			continue
+		stems = max(0, frappe.utils.cint(d.get("stems")))
+		total += stems
+		doc.append(
+			"days",
+			{"week_number": week_no, "forecast_date": day, "stems": stems, "note": d.get("note") or ""},
+		)
+	row = _forecast_week_row(doc, week_no)
+	if row:
+		row.revised_forecast_stems = total
+	doc.save(ignore_permissions=True)
+	frappe.db.commit()
+	return {
+		"status": "success",
+		"message": "Week " + str(week_no) + " saved: " + str(total) + " stems",
+		"week_total": total,
+	}
+
+
 @frappe.whitelist(methods=["POST"])
 def updateRevisedForecast():
 	projection_name = frappe.form_dict.get("projection_name")

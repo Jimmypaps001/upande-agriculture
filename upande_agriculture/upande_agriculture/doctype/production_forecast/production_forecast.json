@@ -21,6 +21,7 @@
   "status",
   "section_weeks",
   "weeks",
+  "days",
   "section_notes",
   "week_rule",
   "notes"
@@ -102,6 +103,13 @@
    "reqd": 1
   },
   {
+   "fieldname": "days",
+   "fieldtype": "Table",
+   "label": "Daily Breakdown",
+   "options": "Production Forecast Day",
+   "allow_on_submit": 1
+  },
+  {
    "fieldname": "section_notes",
    "fieldtype": "Section Break",
    "label": "Notes",
@@ -130,7 +138,7 @@
    "description": "The revision this one replaced"
   }
  ],
- "modified": "2026-06-20 08:00:00",
+ "modified": "2026-12-09 23:07:21",
  "modified_by": "Administrator",
  "permissions": [
   {
