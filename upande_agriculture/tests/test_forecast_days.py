@@ -42,6 +42,8 @@ class UnitTestForecastDays(UnitTestCase):
 		with (
 			patch.object(api.frappe, "get_doc", return_value=doc),
 			patch.object(api, "forecast_week_editable", return_value=False),
+			# Production Settings comes from another app, not installed on every site
+			patch.object(api, "forecast_lock_weeks", return_value=5),
 		):
 			out = api.saveForecastDays()
 		self.assertEqual(out["status"], "error")
