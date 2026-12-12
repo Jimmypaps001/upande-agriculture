@@ -1,0 +1,38 @@
+{
+ "actions": [],
+ "creation": "2026-12-12 14:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Upande Agriculture",
+ "name": "Peak Plan Target",
+ "owner": "Administrator",
+ "modified": "2026-12-12 14:00:00",
+ "modified_by": "Administrator",
+ "field_order": [
+  "variety",
+  "stems_per_day"
+ ],
+ "fields": [
+  {
+   "fieldname": "variety",
+   "fieldtype": "Link",
+   "options": "Item",
+   "label": "Variety",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "stems_per_day",
+   "fieldtype": "Int",
+   "label": "Stems per Day",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "Stems a day this variety must give over the window."
+  }
+ ],
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "autoname": "hash",
+ "istable": 1
+}

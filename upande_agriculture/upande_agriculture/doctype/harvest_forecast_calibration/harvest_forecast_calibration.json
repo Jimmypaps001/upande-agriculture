@@ -16,6 +16,7 @@
   "time_scale",
   "bud_survival",
   "regrowth_days",
+  "knock_days",
   "regrowth_yield",
   "ref_temp",
   "section_errors",
@@ -83,7 +84,7 @@
   {
    "fieldname": "ref_temp",
    "fieldtype": "Float",
-   "label": "Reference Temperature (\u00b0C)",
+   "label": "Reference Temperature (°C)",
    "read_only": 1,
    "description": "Mean greenhouse temperature over the fitted period. Warmer days speed the forecast up, cooler slow it down."
   },
@@ -104,7 +105,13 @@
    "label": "Error Bands (JSON)",
    "options": "JSON",
    "read_only": 1,
-   "description": "Per horizon: 10th / 90th percentile of actual \u00f7 forecast, and the mean absolute % error."
+   "description": "Per horizon: 10th / 90th percentile of actual ÷ forecast, and the mean absolute % error."
+  },
+  {
+   "fieldname": "knock_days",
+   "fieldtype": "Int",
+   "label": "Knock to Cut Days",
+   "description": "Days from knocking a head to cutting the stem that replaces it. Blank: the regrowth days."
   }
  ],
  "permissions": [

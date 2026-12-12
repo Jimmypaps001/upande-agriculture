@@ -14,6 +14,10 @@ RATIO_CLAMP, RATIO_OK = (0.5, 2.0), (0.8, 1.25)
 # Red Torch forecast 134k stems a day against 15k cut).
 # ponytail: flat run-rate, misses flush turns; a fresh bed count brings the curve back.
 RATE_DAYS = 3
+# A knocked head is lost from the cuts of the next KNOCK_LOSS_DAYS and flowers
+# again about knock_days later (regrowth curve, same yield and spread as a cut).
+# ponytail: flat loss over 3 weeks; a head's real cut date depends on its stage.
+KNOCK_LOSS_DAYS = 21
 # Counts that ran far from the cuts are not trusted either: over the last
 # OFF_DAYS since the latest count, cut > OFF_FACTOR x forecast or < forecast /
 # OFF_FACTOR sends the unit to its harvest rate until a new count comes in.
@@ -73,7 +77,23 @@ def section_ratio(greenhouse, section, variety, as_of):
 	return min(max(r, RATIO_CLAMP[0]), RATIO_CLAMP[1]), len(mine)
 
 
-def forecast_section(row, start=None, days=HORIZON, as_of=None):
+def knock_effect(knocks, start, days, prm, k, first, visible_after):
+	"""(lost, regrown): per-day stems taken off the coming cuts and given back
+	knock_days later by the heads knocked in `knocks` {date: stems}. A knock on or
+	before the latest count is already missing from that count: no loss."""
+	lost = [0.0] * days
+	for d, stems in knocks.items():
+		if visible_after and d <= visible_after:
+			continue
+		for j in range(KNOCK_LOSS_DAYS):
+			i = (add_days(d, j) - start).days
+			if 0 <= i < days:
+				lost[i] += stems / KNOCK_LOSS_DAYS
+	back = engine.regrowth_curve(knocks, prm["knock_days"], start, days, visible_after, k, first)
+	return lost, [x * prm["regrowth_yield"] for x in back]
+
+
+def forecast_section(row, start=None, days=HORIZON, as_of=None, knocks=None):
 	start = getdate(start or nowdate())
 	as_of = getdate(as_of or start)
 	stages = data.stages(row.variety, row.greenhouse)
@@ -82,7 +102,14 @@ def forecast_section(row, start=None, days=HORIZON, as_of=None):
 	plants = int(row.plants or 0)
 	tf = curves.temperature_factor(prm["ref_temp"], data.recent_temp(row.greenhouse, as_of))
 	history = data.cuts(row.greenhouse, row.section, add_days(as_of, -(prm["regrowth_days"] + 45)), as_of)
+	keep = 1 - (rnd or {}).get("blind_share", 0.0)  # a blind shoot regrows no flower
+	prm = dict(prm, regrowth_yield=prm["regrowth_yield"] * keep)
 	res = engine.section_forecast(start, days, plants, rnd, stages, history, prm, tf)
+	if knocks is None:
+		knocks = data.knocks(row.greenhouse, row.variety)
+	k = prm["time_scale"] * tf
+	first = max((v[0] for v in stages.values()), default=0.0)
+	lost, regrown = knock_effect(knocks, start, days, prm, k, first, rnd["date"] if rnd else None)
 	ratio, ratio_days = section_ratio(row.greenhouse, row.section, row.variety, as_of)
 	m = ratio or 1.0
 	stale = bool(rnd and (as_of - rnd["date"]).days > STALE_DAYS)
@@ -91,18 +118,21 @@ def forecast_section(row, start=None, days=HORIZON, as_of=None):
 	daily = []
 	for i, stems in enumerate(res["stems"]):
 		lo, hi = curves.band((start - as_of).days + i, prm["error_bands"])
-		stems = rate if by_rate else stems * m
+		stems = max(0.0, (rate if by_rate else stems * m) - lost[i]) + regrown[i]
 		daily.append({"date": add_days(start, i), "stems": stems, "low": stems * lo, "high": stems * hi,
-			"buds": res["buds"][i] * m, "regrowth": res["regrowth"][i] * m})
+			"buds": res["buds"][i] * m, "regrowth": res["regrowth"][i] * m, "knock_lost": lost[i],
+			"knock_regrown": regrown[i]})
 	return {
 		"greenhouse": row.greenhouse, "warehouse_name": row.warehouse_name, "section": row.section,
 		"variety": row.variety, "employee": row.employee, "employee_name": row.employee_name,
-		"plants": plants, "last_count": rnd["date"] if rnd else None, "model_version": prm["model_version"],
+		"plants": plants, "last_count": rnd["date"] if rnd else None, "knock_days": prm["knock_days"],
+		"blind_share": 1 - keep, "model_version": prm["model_version"],
 		"ratio": ratio, "ratio_days": ratio_days,
 		"basis": "harvest rate" if by_rate else "bed counts",
 		"flags": {"no_plants": not plants, "no_count": rnd is None, "stale_count": stale,
 			"unrepresentative": bool(ratio and not RATIO_OK[0] <= ratio <= RATIO_OK[1])},
 		"daily": daily,
+		"_ctx": {"prm": prm, "k": k, "first": first, "visible_after": rnd["date"] if rnd else None},
 	}
 
 

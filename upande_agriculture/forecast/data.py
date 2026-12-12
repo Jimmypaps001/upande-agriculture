@@ -125,7 +125,7 @@ def latest_round(greenhouse, section, as_of):
 	rows = frappe.get_all("Bed Sample",
 		filters={"greenhouse": greenhouse, "section": section,
 			"sampling_date": ["between", [add_days(as_of, -MAX_COUNT_AGE), as_of]]},
-		fields=["name", "sample_plot", "sampling_date", "plants_counted"],
+		fields=["name", "sample_plot", "sampling_date", "plants_counted", "blind_shoots", "total_count"],
 		order_by="sampling_date desc, creation desc")
 	if not rows:
 		return None
@@ -143,8 +143,18 @@ def latest_round(greenhouse, section, as_of):
 	for s in frappe.get_all("Bed Sample Stage", fields=["stage_name", "count"],
 			filters={"parent": ["in", [r.name for r in picked]], "parenttype": "Bed Sample"}):
 		totals[s.stage_name] = totals.get(s.stage_name, 0) + (s.count or 0)
+	blind = sum(r.blind_shoots or 0 for r in picked)
+	shoots = blind + sum(r.total_count or 0 for r in picked)
 	return {"date": last, "rates": {k: v / plants for k, v in totals.items()},
-		"plants_counted": plants, "plots": len(picked)}
+		"plants_counted": plants, "plots": len(picked), "blind_share": blind / shoots if shoots else 0.0}
+
+
+def knocks(greenhouse, variety, statuses=("Done",)):
+	"""{day: stems} of heads knocked (or planned) in a unit."""
+	return {getdate(r.d): float(r.q) for r in frappe.db.sql(
+		"""SELECT knock_date AS d, SUM(stems) AS q FROM `tabHead Knock`
+		   WHERE greenhouse = %s AND variety = %s AND status IN %s GROUP BY knock_date""",
+		(greenhouse, variety, tuple(statuses)), as_dict=True)}
 
 
 def cuts(greenhouse, section, since, until):
@@ -226,11 +236,13 @@ def params(variety):
 	cal = frappe.db.get_value("Harvest Forecast Calibration", variety,
 		["time_scale", "bud_survival", "regrowth_days", "regrowth_yield", "ref_temp", "error_bands", "fitted_on"],
 		as_dict=True)
+	p["knock_days"] = int(frappe.db.get_value("Harvest Forecast Calibration", variety, "knock_days") or 0) or p["regrowth_days"]
 	if cal and cal.fitted_on:
 		p.update({"time_scale": float(cal.time_scale or 1), "bud_survival": float(cal.bud_survival or 0),
 			"regrowth_days": int(cal.regrowth_days or p["regrowth_days"]),
 			"regrowth_yield": float(cal.regrowth_yield or 0), "ref_temp": cal.ref_temp,
 			"error_bands": _bands(cal.error_bands), "model_version": f"{variety}@{cal.fitted_on}"})
+		p["knock_days"] = int(frappe.db.get_value("Harvest Forecast Calibration", variety, "knock_days") or 0) or p["regrowth_days"]
 	return p
 
 
