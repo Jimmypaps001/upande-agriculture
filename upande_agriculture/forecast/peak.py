@@ -1,4 +1,4 @@
-"""Peak planner: when to knock heads so a variety's flush lands in a sales window (Valentine's).
+"""Peak planner: when to knock heads so a variety's flush lands in a sales window (Valentine's, Mother's Day).
 
 Three runs of the same forecast over the window, per variety:
 - now: what is already in the ground, plus heads knocked (Done);
@@ -17,7 +17,50 @@ from upande_agriculture.forecast import data, service
 BUCKET_DAYS = 3  # knocks are suggested on one day per 3, not every day
 PASSES = 4
 CLOSE_ENOUGH = 0.02  # a plan within 2% of the window target gets no more suggestions
+CUT_LEAD_DAYS = 1  # an order delivered on day d is cut the day before
+# ponytail: one lead for every customer; per-customer lead time when air/sea freight days differ
+MIX_ITEM = "MIX-TO-BE-CHOSEN"
 BASE_TTL = 1800  # the baseline (no planned knocks) is the slow part: ~0.3 s per unit
+
+
+def _ordered(w0, w1, farm=None):
+	"""({variety: {cut day: stems}}, mixed stems) still to send on submitted, open orders delivered from
+	w0 + lead to w1 + lead; per base variety. Mix lines have no variety yet: counted apart."""
+	rows = frappe.db.sql(
+		"""SELECT COALESCE(NULLIF(i.variant_of, ''), soi.item_code) AS v,
+			COALESCE(soi.delivery_date, so.delivery_date) AS d,
+			SUM(GREATEST(soi.stock_qty - IFNULL(soi.delivered_qty, 0) * IFNULL(soi.conversion_factor, 1), 0)) AS q
+		   FROM `tabSales Order` so JOIN `tabSales Order Item` soi ON soi.parent = so.name
+		   LEFT JOIN `tabItem` i ON i.name = soi.item_code
+		   WHERE so.docstatus = 1 AND so.status NOT IN ('Closed', 'Completed', 'On Hold')
+		     AND COALESCE(soi.delivery_date, so.delivery_date) BETWEEN %s AND %s
+		   GROUP BY v, d""",
+		(add_days(w0, CUT_LEAD_DAYS), add_days(w1, CUT_LEAD_DAYS)), as_dict=True)
+	out, mixed = {}, 0.0
+	for r in rows:
+		if r.v == MIX_ITEM:
+			mixed += flt(r.q)
+			continue
+		d = add_days(getdate(r.d), -CUT_LEAD_DAYS)
+		out.setdefault(r.v, {})[d] = out.get(r.v, {}).get(d, 0) + flt(r.q)
+	return out, round(mixed)
+
+
+def _targets(doc, window):
+	"""({variety: {day: stems}} the window must give, mixed stems): the order book (plus the plan's margin for
+	orders still to come), the typed stems a day, or Both: whichever is larger per variety and day, so the typed
+	figure is a floor until the orders come in."""
+	src = doc.target_source or "Orders"
+	typed = {t.variety: {d: cint(t.stems_per_day) for d in window} for t in doc.targets if cint(t.stems_per_day) > 0}
+	if src == "Stems a day":
+		return typed, 0
+	ordered, mixed = _ordered(getdate(doc.window_start), getdate(doc.window_end), doc.farm)
+	up = 1 + cint(doc.extra_percent) / 100
+	out = {v: {t: days.get(t, 0) * up for t in window} for v, days in ordered.items()}
+	if src == "Both":
+		for v, days in typed.items():
+			out[v] = {t: max(days[t], out.get(v, {}).get(t, 0)) for t in window}
+	return out, mixed
 
 
 def _units(farm):
@@ -50,7 +93,7 @@ def _effect(base, knocks, start, days):
 	return [max(0.0, d["stems"] - lost[i]) + back[i] for i, d in enumerate(base["daily"])]
 
 
-def _recommend(variety, units, yours, base, target, start, window, days):
+def _recommend(variety, units, yours, base, want, start, window, days):
 	"""[{greenhouse, variety, date, stems}] knocks on top of `yours` toward the target; days whose knock day is
 	already past are left short."""
 	if not units:
@@ -60,7 +103,7 @@ def _recommend(variety, units, yours, base, target, start, window, days):
 	have = [sum(yours[u][i] for u in units) for i in range(days)]
 	need = {}
 	for t in window:
-		gap = target - have[(t - start).days]
+		gap = want.get(t, 0) - have[(t - start).days]
 		if gap <= 0:
 			continue
 		d = add_days(t, -kd)
@@ -114,7 +157,7 @@ def view(plan=None):
 	w0, w1 = getdate(doc.window_start), getdate(doc.window_end)
 	days = max(1, (w1 - start).days + 1)
 	window = [add_days(w0, i) for i in range((w1 - w0).days + 1) if add_days(w0, i) >= start]
-	targets = {t.variety: cint(t.stems_per_day) for t in doc.targets}
+	targets, mixed = _targets(doc, window)
 	units = [u for u in _units(doc.farm) if u.variety in targets] if targets else []
 	base = _baseline(doc, units, start, days)
 	knocks = frappe.get_all("Head Knock", fields=["name", "greenhouse", "variety", "knock_date", "stems", "status", "source"],
@@ -122,7 +165,8 @@ def view(plan=None):
 	planned = _knock_map([k for k in knocks if k.status == "Planned" and k.knock_date >= start])
 
 	varieties, recs = [], []
-	for v, target in targets.items():
+	for v, want in sorted(targets.items(), key=lambda x: -sum(x[1].values())):
+		target = sum(want.values())
 		vu = [k for k in base if k.endswith(f"|{v}")]
 		now = {u: [d["stems"] for d in base[u]["daily"]] for u in vu}
 		yours = {u: _effect(base[u], planned[u], start, days) if planned.get(u) else now[u] for u in vu}
@@ -131,8 +175,8 @@ def view(plan=None):
 		rec, ours = [], yours
 		wi = [(t - start).days for t in window]
 		have = sum(yours[u][i] for u in vu for i in wi)
-		for _ in range(PASSES if have < target * len(wi) * (1 - CLOSE_ENOUGH) else 0):
-			more = _recommend(v, vu, ours, base, target, start, window, days)
+		for _ in range(PASSES if have < target * (1 - CLOSE_ENOUGH) else 0):
+			more = _recommend(v, vu, ours, base, want, start, window, days)
 			if not more:
 				break
 			rec += more
@@ -144,17 +188,19 @@ def view(plan=None):
 		series = {n: [sum(m[u][i] for u in vu) for i in range(days)] for n, m in (("now", now), ("yours", yours), ("ours", ours))}
 		pre = range(0, max(0, (w0 - start).days))
 		varieties.append({
-			"variety": v, "target": target, "knock_days": base[vu[0]]["_ctx"]["prm"]["knock_days"] if vu else None,
+			"variety": v, "target": round(target / (len(wi) or 1)), "knock_days": base[vu[0]]["_ctx"]["prm"]["knock_days"] if vu else None,
 			"yield": base[vu[0]]["_ctx"]["prm"]["regrowth_yield"] if vu else None,
-			"short": {n: max(0, target * len(wi) - round(sum(x[i] for i in wi))) for n, x in series.items()},
+			"short": {n: max(0, round(target) - round(sum(x[i] for i in wi))) for n, x in series.items()},
 			"window": {n: round(sum(x[i] for i in wi)) for n, x in series.items()},
 			"before": {n: round(sum(x[i] for i in pre)) for n, x in series.items()},
-			"target_total": target * len(wi),
-			"days": [{"date": str(add_days(start, i)), **{n: round(x[i]) for n, x in series.items()}} for i in range(days)],
+			"target_total": round(target),
+			"days": [{"date": str(add_days(start, i)), "target": round(want.get(add_days(start, i), 0)) if add_days(start, i) >= w0 else None,
+				**{n: round(x[i]) for n, x in series.items()}} for i in range(days)],
 		})
 	return {
 		"plans": plans, "plan": {"name": doc.name, "window_start": str(w0), "window_end": str(w1), "farm": doc.farm,
-			"targets": [{"variety": t.variety, "stems_per_day": t.stems_per_day} for t in doc.targets]},
+			"targets": [{"variety": t.variety, "stems_per_day": t.stems_per_day} for t in doc.targets],
+			"target_source": doc.target_source or "Orders", "extra_percent": cint(doc.extra_percent), "mixed": mixed},
 		"today": str(start),
 		"units": [{"greenhouse": b["greenhouse"], "house": b.get("warehouse_name") or b["greenhouse"], "variety": b["variety"],
 			"basis": b["basis"], "last_count": str(b["last_count"] or "")} for b in base.values()],
@@ -165,9 +211,10 @@ def view(plan=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def save_plan(title, window_start, window_end, targets, farm=None, name=None):
+def save_plan(title, window_start, window_end, targets="[]", farm=None, name=None, target_source="Orders", extra_percent=0):
 	doc = frappe.get_doc("Peak Plan", name) if name else frappe.new_doc("Peak Plan")
-	doc.update({"title": title, "window_start": window_start, "window_end": window_end, "farm": farm})
+	doc.update({"title": title, "window_start": window_start, "window_end": window_end, "farm": farm,
+		"target_source": target_source, "extra_percent": cint(extra_percent)})
 	doc.set("targets", [{"variety": t["variety"], "stems_per_day": cint(t["stems_per_day"])}
 		for t in json.loads(targets) if t.get("variety") and cint(t.get("stems_per_day")) > 0])
 	doc.save()

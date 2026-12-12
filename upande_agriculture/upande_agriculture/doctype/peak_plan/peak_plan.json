@@ -13,6 +13,8 @@
   "window_start",
   "window_end",
   "farm",
+  "target_source",
+  "extra_percent",
   "targets"
  ],
  "fields": [
@@ -45,10 +47,26 @@
    "description": "Blank: every farm."
   },
   {
+   "fieldname": "target_source",
+   "fieldtype": "Select",
+   "options": "Orders\nStems a day\nBoth",
+   "default": "Orders",
+   "label": "Target From",
+   "description": "Orders: the open sales orders delivered in the window, per variety and day. Stems a day: the Targets table. Both: the larger of the two per variety and day."
+  },
+  {
+   "fieldname": "extra_percent",
+   "fieldtype": "Int",
+   "label": "Margin for Orders Still to Come (%)",
+   "depends_on": "eval:doc.target_source!='Stems a day'",
+   "description": "Added on top of the orders booked so far."
+  },
+  {
    "fieldname": "targets",
    "fieldtype": "Table",
    "options": "Peak Plan Target",
-   "label": "Targets"
+   "label": "Targets",
+   "depends_on": "eval:doc.target_source!='Orders'"
   }
  ],
  "permissions": [
