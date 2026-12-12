@@ -8,12 +8,12 @@ HORIZON = 63  # 9 weeks: the counts see the whole regrowth cycle, eye pop-up ~56
 STALE_DAYS = 7
 RATIO_WINDOW, RATIO_MIN_DAYS, RATIO_MIN_STEMS = 21, 10, 300
 RATIO_CLAMP, RATIO_OK = (0.5, 2.0), (0.8, 1.25)
-# A unit with no fresh bed count still has a harvest rate: its last RATE_DAYS
-# of cuts carry it RATE_SPAN days ahead (backtest Nov 2026: 45% WAPE per unit
-# over 7 days, vs a blank 0 before).
-# ponytail: flat run-rate, misses flush turns; the regrowth curve takes over
-# once 65+ days of cuts exist.
-RATE_DAYS, RATE_SPAN = 3, 14
+# A unit with no bed count in the last STALE_DAYS is forecast at its harvest
+# rate, its average cut over the last RATE_DAYS, every day ahead: the curve
+# from an old or missing count ran up to 60x the real cut (Bilashaka, Dec 2026:
+# Red Torch forecast 134k stems a day against 15k cut).
+# ponytail: flat run-rate, misses flush turns; a fresh bed count brings the curve back.
+RATE_DAYS = 3
 
 
 def section_ratio(greenhouse, section, variety, as_of):
@@ -52,13 +52,11 @@ def forecast_section(row, start=None, days=HORIZON, as_of=None):
 	m = ratio or 1.0
 	stale = bool(rnd and (as_of - rnd["date"]).days > STALE_DAYS)
 	rate = sum(history.get(add_days(as_of, -k), 0) for k in range(1, RATE_DAYS + 1)) / RATE_DAYS
-	by_rate = rate > 0 and (rnd is None or stale)
+	by_rate = rnd is None or stale
 	daily = []
 	for i, stems in enumerate(res["stems"]):
 		lo, hi = curves.band((start - as_of).days + i, prm["error_bands"])
-		stems *= m
-		if by_rate and (start - as_of).days + i < RATE_SPAN:
-			stems = max(stems, rate)
+		stems = rate if by_rate else stems * m
 		daily.append({"date": add_days(start, i), "stems": stems, "low": stems * lo, "high": stems * hi,
 			"buds": res["buds"][i] * m, "regrowth": res["regrowth"][i] * m})
 	return {
