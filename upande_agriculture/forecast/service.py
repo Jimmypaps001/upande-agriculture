@@ -14,6 +14,41 @@ RATIO_CLAMP, RATIO_OK = (0.5, 2.0), (0.8, 1.25)
 # Red Torch forecast 134k stems a day against 15k cut).
 # ponytail: flat run-rate, misses flush turns; a fresh bed count brings the curve back.
 RATE_DAYS = 3
+# Counts that ran far from the cuts are not trusted either: over the last
+# OFF_DAYS since the latest count, cut > OFF_FACTOR x forecast or < forecast /
+# OFF_FACTOR sends the unit to its harvest rate until a new count comes in.
+OFF_DAYS, OFF_FACTOR, OFF_MIN_DAYS, OFF_MIN_STEMS = 7, 2.0, 3, 200
+
+
+def _shown(as_of):
+	"""{(greenhouse, section): {day: stems}}: the bed-count forecast each unit
+	showed 0-2 days ahead for the last OFF_DAYS, read once per run."""
+	memo = getattr(frappe.local, "forecast_shown", None)
+	if memo is None:
+		memo = frappe.local.forecast_shown = {}
+	if as_of not in memo:
+		out = {}
+		for r in frappe.db.sql(
+			"""SELECT greenhouse, section, target_date AS d, AVG(stems) AS f FROM `tabHarvest Forecast Snapshot`
+			   WHERE target_date BETWEEN %s AND %s AND DATEDIFF(target_date, made_on) BETWEEN 0 AND 2
+			     AND IFNULL(basis, '') != 'harvest rate'
+			   GROUP BY greenhouse, section, target_date""",
+			(add_days(as_of, -OFF_DAYS), add_days(as_of, -1)), as_dict=True):
+			out.setdefault((r.greenhouse, r.section), {})[getdate(r.d)] = float(r.f or 0)
+		memo[as_of] = out
+	return memo[as_of]
+
+
+def counts_off(row, rnd, history, as_of):
+	"""Whether the unit's bed-count forecast since its latest count ran more than
+	OFF_FACTOR times above or below what was actually cut."""
+	shown = _shown(as_of).get((row.greenhouse, row.section), {})
+	days = [d for d in shown if d > rnd["date"]]
+	f = sum(shown[d] for d in days)
+	a = sum(history.get(d, 0) for d in days)
+	if len(days) < OFF_MIN_DAYS or max(f, a) < OFF_MIN_STEMS:
+		return False
+	return a > f * OFF_FACTOR or a * OFF_FACTOR < f
 
 
 def section_ratio(greenhouse, section, variety, as_of):
@@ -52,7 +87,7 @@ def forecast_section(row, start=None, days=HORIZON, as_of=None):
 	m = ratio or 1.0
 	stale = bool(rnd and (as_of - rnd["date"]).days > STALE_DAYS)
 	rate = sum(history.get(add_days(as_of, -k), 0) for k in range(1, RATE_DAYS + 1)) / RATE_DAYS
-	by_rate = rnd is None or stale
+	by_rate = rnd is None or stale or counts_off(row, rnd, history, as_of)
 	daily = []
 	for i, stems in enumerate(res["stems"]):
 		lo, hi = curves.band((start - as_of).days + i, prm["error_bands"])

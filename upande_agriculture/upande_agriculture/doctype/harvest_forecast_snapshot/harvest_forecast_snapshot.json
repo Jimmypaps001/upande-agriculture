@@ -18,7 +18,8 @@
   "low",
   "high",
   "model_version",
-  "ratio"
+  "ratio",
+  "basis"
  ],
  "fields": [
   {
@@ -34,7 +35,8 @@
    "fieldtype": "Date",
    "label": "For Date",
    "reqd": 1,
-   "in_list_view": 1
+   "in_list_view": 1,
+   "search_index": 1
   },
   {
    "fieldname": "greenhouse",
@@ -84,6 +86,13 @@
    "label": "Section Ratio Applied",
    "default": "1",
    "description": "The section's actual ÷ forecast ratio that was applied to Forecast Stems (1 = none). The raw forecast is stems ÷ ratio."
+  },
+  {
+   "fieldname": "basis",
+   "fieldtype": "Data",
+   "label": "Basis",
+   "read_only": 1,
+   "description": "Bed counts, or harvest rate when the unit had no recent count or its counts ran far from its cuts."
   }
  ],
  "permissions": [
