@@ -24,6 +24,7 @@ class TestOpenJourneyTakesMore(UnitTestCase):
 	"""A standard bucket harvested today and not received yet fills up with more varieties and lengths."""
 
 	def _takes(self, entries, item="Amina", status="In Use", limit=200, spray=(), open_harvest=True):
+		real_get_all = frappe.get_all
 		bucket = frappe._dict(name="QWDS2F", status=status, current_journey_start="MAT-STE-1")
 		bucket.get = lambda k, d=None: bucket[k] if k in bucket else d
 		with (
@@ -31,6 +32,13 @@ class TestOpenJourneyTakesMore(UnitTestCase):
 			patch.object(api.frappe.db, "get_value", return_value="2026-12-17 08:00:00"),
 			patch.object(type(api.frappe.local.db), "has_column", return_value=True),
 			patch.object(api.frappe.db, "sql", return_value=entries),
+			patch.object(
+				api.frappe,
+				"get_all",
+				side_effect=lambda dt, **kw: [e.name for e in entries if e.received]
+				if dt == "Stock Entry"
+				else real_get_all(dt, **kw),
+			),
 			patch.object(api.frappe.utils, "today", return_value=TODAY),
 			patch.object(
 				api,

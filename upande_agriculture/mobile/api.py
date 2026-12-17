@@ -768,19 +768,26 @@ def open_journey_takes_more(bucket_qr_doc, farm, greenhouse, item_code):
 	if not unreceived_harvest(bucket_qr_doc.name):
 		return False  # something happened to the bucket after its last harvest
 	start_creation = frappe.db.get_value("Stock Entry", start, "creation")
-	received = (
-		"IFNULL(se.custom_receiving_entry, '')"
-		if frappe.db.has_column("Stock Entry", "custom_receiving_entry")
-		else "''"
-	)
 	entries = frappe.db.sql(
-		f"""SELECT se.name, se.stock_entry_type, se.posting_date, se.farm, se.custom_greenhouse,
-		          {received} AS received, sed.item_code
+		"""SELECT se.name, se.stock_entry_type, se.posting_date, se.farm, se.custom_greenhouse, sed.item_code
 		FROM `tabStock Entry` se JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
 		WHERE se.custom_bucket_id = %s AND se.docstatus = 1 AND se.creation >= %s""",
 		(bucket_qr_doc.name, start_creation),
 		as_dict=True,
 	)
+	if entries and frappe.db.has_column("Stock Entry", "custom_receiving_entry"):
+		received = set(
+			frappe.get_all(
+				"Stock Entry",
+				filters={
+					"name": ("in", list({e.name for e in entries})),
+					"custom_receiving_entry": ("is", "set"),
+				},
+				pluck="name",
+			)
+		)
+		for e in entries:
+			e.received = e.name in received
 	if not entries:
 		return False
 	today = frappe.utils.getdate(frappe.utils.today())
