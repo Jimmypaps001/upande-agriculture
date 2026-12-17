@@ -113,6 +113,9 @@ def validate_bucket_stem_limit(item_code, bucket_id, new_stems, exclude_stock_en
 		"posting_date": frappe.utils.today(),
 		"docstatus": ["<", 2],
 	}
+	# what is in the bucket now: a fill already received (the bucket reused the same day) is not
+	if frappe.db.has_column("Stock Entry", "custom_receiving_entry"):
+		filters["custom_receiving_entry"] = ["is", "not set"]
 	if exclude_stock_entry:
 		filters["name"] = ["!=", exclude_stock_entry]
 	other_entries = frappe.get_all("Stock Entry", filters=filters, fields=["name"])
@@ -755,6 +758,54 @@ def unreceived_harvest(bucket_id):
 	return frappe._dict(last[0], **(line or {}))
 
 
+def open_journey_takes_more(bucket_qr_doc, farm, greenhouse, item_code):
+	"""True when this harvest may go on top of the bucket's open journey: a standard (not spray) bucket harvested
+	today at this farm and greenhouse, not received, nothing else done to it since, and a stem limit set for both
+	what is in it and what is added (Max Stems Per Bucket), so it fills until full and no further."""
+	start = bucket_qr_doc.get("current_journey_start")
+	if bucket_qr_doc.status != "In Use" or not start or not frappe.db.exists("Stock Entry", start):
+		return False
+	if not unreceived_harvest(bucket_qr_doc.name):
+		return False  # something happened to the bucket after its last harvest
+	start_creation = frappe.db.get_value("Stock Entry", start, "creation")
+	entries = frappe.db.sql(
+		"""SELECT se.name, se.stock_entry_type, se.posting_date, se.farm, se.custom_greenhouse, sed.item_code
+		FROM `tabStock Entry` se JOIN `tabStock Entry Detail` sed ON sed.parent = se.name
+		WHERE se.custom_bucket_id = %s AND se.docstatus = 1 AND se.creation >= %s""",
+		(bucket_qr_doc.name, start_creation),
+		as_dict=True,
+	)
+	if entries and frappe.db.has_column("Stock Entry", "custom_receiving_entry"):
+		received = set(
+			frappe.get_all(
+				"Stock Entry",
+				filters={
+					"name": ("in", list({e.name for e in entries})),
+					"custom_receiving_entry": ("is", "set"),
+				},
+				pluck="name",
+			)
+		)
+		for e in entries:
+			e.received = e.name in received
+	if not entries:
+		return False
+	today = frappe.utils.getdate(frappe.utils.today())
+	for e in entries:
+		if (
+			e.stock_entry_type != "Harvesting"
+			or e.received
+			or frappe.utils.getdate(e.posting_date) != today
+			or (e.farm or "") != (farm or "")
+			or (e.custom_greenhouse or "") != (greenhouse or "")
+		):
+			return False
+	for code in {e.item_code for e in entries} | {item_code}:
+		if not code or item_group_is_under(code, "Spray Roses") or not resolve_item_group_stem_limit(code)[0]:
+			return False
+	return True
+
+
 @frappe.whitelist()
 def createHarvestStockEntry():
 	try:
@@ -880,6 +931,13 @@ def createHarvestStockEntry():
 			stock_entry.custom_sea_freight_order = line.parent
 			stock_entry.custom_sea_freight_item = line.name
 
+		# every harvest carries its stems' length: receiving, shelving and allocation keep each length apart
+		if not stock_entry.custom_stem_length:
+			frappe.response["http_status_code"] = 400
+			msg = _("Pick the stem length of the {0} stems.").format(item_code)
+			frappe.response["error"] = msg
+			frappe.throw(msg)
+
 		# create bucket if it does not exist
 		if not frappe.db.exists("Bucket QR Code", bucket_id):
 			frappe.get_doc({"doctype": "Bucket QR Code", "id": bucket_id, "status": "Available"}).insert(
@@ -908,8 +966,12 @@ def createHarvestStockEntry():
 			else:
 				last_receiving_date = f"{days_ago} day(s) ago"
 
+		# A standard bucket harvested today and not received yet takes more stems, of any variety and length,
+		# until it is full (Production Settings > Max Stems Per Bucket, checked above)
+		topping_up = open_journey_takes_more(bucket_qr_doc, farm, greenhouse, item_code)
+
 		# Block harvesting if bucket is already in use
-		if bucket_qr_doc.status == "In Use":
+		if bucket_qr_doc.status == "In Use" and not topping_up:
 			frappe.response["http_status_code"] = 400
 			frappe.response["error"] = (
 				f"Bucket {bucket_id} is already in use. Please receive it first before harvesting again."
@@ -922,7 +984,7 @@ def createHarvestStockEntry():
 		# nightly release_stale_buckets frees an "In Use" bucket from an earlier day, and harvesting it again
 		# then puts a second harvest on top of one that is still in it (or lost), so receiving and shelving
 		# later read the wrong harvest.
-		open_harvest = unreceived_harvest(bucket_id)
+		open_harvest = None if topping_up else unreceived_harvest(bucket_id)
 		if open_harvest:
 			msg = (
 				f"Bucket {bucket_id} still has {open_harvest.item_code} ({int(open_harvest.qty or 0)} stems) "
@@ -1045,7 +1107,9 @@ def createHarvestStockEntry():
 			# long gone) can never get swept into this one.
 			bucket_qr_doc.status = "In Use"
 			bucket_qr_doc.last_stock_entry = stock_entry.name
-			bucket_qr_doc.current_journey_start = stock_entry.name
+			if not topping_up:
+				# a top-up stays on the journey its first harvest started: receiving takes all of it
+				bucket_qr_doc.current_journey_start = stock_entry.name
 			bucket_qr_doc.save(ignore_permissions=True)
 			frappe.db.commit()
 
